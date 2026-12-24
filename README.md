@@ -14,8 +14,9 @@
 - **手机上的外观/字号只改手机**：「UI 设置」把外观与字号存进本插件配置，每次打开远程页面只投影到**本页 DOM**，
   不写电脑的设置文档。DSH 0.2.1 起官方设置会跨端写宿主，因此「工作步骤展示 / 显示代码工作视图 / 性能与用量」
   不再由本插件远程覆盖（它们跟随电脑设置），设置页里会如实写明。
-- **适配 DSH 0.2.1**：`engines.dsh = ^0.2.1-rc.1`；上游地址自动读 `webServer.getOrigin()`，
-  跟随桌面端**系统分配端口**与原生 HTTPS；Host/Origin 改写在两种协议下都正确。
+- **适配 DSH 0.3.0-rc.5+**：`engines.dsh = ^0.3.0-rc.5`；启动 token 通过
+  `webserver/entry-url` 取（等待 webServer 绑定与 Token Provider 就绪），上游地址自动读
+  `webServer.getOrigin()`，跟随**系统分配端口**与原生 HTTPS；Host/Origin 改写在两种协议下都正确。
 - **在设置页里改**：保存即热重载（原地关掉旧监听、按新参数重开），不用重启 DSH。
 - **配置只有一个来源**（1.5.0 起）：只认本用户的 `$DSH_HOME/remote-access-config.json`。
   插件**不读也不写**共享 profile 的 `cordis.patch.yml`；设置页走本插件自己的
@@ -27,8 +28,8 @@
 
 三种方式，选一种即可；**装完重启一次 DSH**。
 
-> **版本要求**：本版（1.4.0 起）只适配 **DSH 0.2.1+**（`engines.dsh = ^0.2.1-rc.1`，
-> 覆盖 `0.2.1-rc.1` / `0.2.1-rc.2` 与后续 0.2.x）。DSH 0.2.0 及更早版本请用 `1.3.8`。
+> **版本要求**：本版（1.7.0 起）只适配 **DSH 0.3.0-rc.5+**（`engines.dsh = ^0.3.0-rc.5`，
+> 覆盖 `0.3.0-rc.5`、`0.3.0` 与后续 0.3.x）。DSH 0.2.x 请用 `1.6.2`。
 > dshmarket 会按这个字段显示「支持/不兼容」，安装前也能看到。
 
 > **发布记录**：[GitHub Releases](https://github.com/Mzy123l/dsh-plugin-remote-access/releases)
@@ -352,17 +353,27 @@ Windows 用户共用一份 DSH 的常见做法 —— 那样 `cordis.patch.yml` 
 
 ## 手机上的「新建工作区」选目录
 
-DSH 默认用 `directory-picker-auto`：它判定「回环绑定 + 非 SSH + 有显示会话」时会挑**原生**后端，
-而原生后端是在**宿主屏幕上**弹系统对话框 —— 手机那边点下去只会一直等（表现就是「打不开文件管理器」）。
+DSH 0.3 起目录选择器改为**自适应组合**：`directory-picker-auto` 在启动时按 Host 事实采样，只挂载
+`native` 或 `browse` 一个后端，两个浏览器表面由官方 web-app 常驻注册。第三方插件不能再通过
+bundle patch 关掉 auto 或自己插入 `-browse` 后端 / 客户端行 —— 那会在 0.3 上重复注册
+`directoryPicker` 服务而报错。
 
-本插件的 bundle patch 因此把选目录器固定成**应用内浏览**：关掉 auto，改挂
-`dsh-host-directory-picker-browse`（列目录 / 建目录的后端）+ `dsh-client-ui-directory-picker-browse`
-（「选择工作区目录」对话框）。手机上点新建工作区就会弹出这个应用内对话框，桌面上也一样。
+官方判定里，「`connection.trustedHosts` 含非回环 authority」代表部署要服务远程浏览器，会选
+**应用内浏览**（browse）；否则 Windows / macOS 桌面回环启动会选**原生**后端 —— 在**宿主屏幕上**弹系统
+对话框，手机那边点下去只会一直等。
 
-- 桌面端代价：系统原生对话框换成应用内对话框（功能等价）。
-- 安全说明：已授权的远程端因此可以**列目录、建目录**。它本来就能通过 DSH 跑命令，所以这不是新的权限等级；
-  不想让远程端看到文件系统，就把 `cordis.patch.yml` 里 `disabled` 那段和两行 `-browse` 删掉
-  （代价：手机端不再有选目录能力）。
+本插件的 bundle patch 因此只在 `connection.trustedHosts` 里写入一个不可解析的保留域名
+`dsh-remote-access.invalid`，让官方自适应规则把应用内对话框选出来。手机上点新建工作区就会弹出
+这个应用内对话框，桌面上也一样。
+
+- **安全说明**：本插件自己仍只监听配置网段内的地址，DSH 的 webServer 仍只监听回环；该保留域名不会被
+  解析、不是新的可直接访问入口。它只用于让官方判定成立。
+- **已授权的远程端可以列目录、建目录**：它本来就能通过 DSH 跑命令，不是新的权限等级；不想让远程端看到
+  文件系统，请停用本插件。
+- **同时用 `dsh --trusted-host` 时**：第三方 bundle patch 在校验时按纯 YAML 解析，不能写 web-app 那种
+  `!!js` 表达式，所以这里写的是静态 `trustedHosts` 列表，会覆盖 CLI 传入的默认值。需要两者共存时，
+  在 profile 的 `cordis.patch.yml` 里覆盖 `id: connection` 的 `trustedHosts`，把你信任的主机和
+  `dsh-remote-access.invalid` 一起写上（profile 的补丁叠在本插件 bundle 之后）。
 
 ### 为什么只看到「主目录」，怎么去别的盘
 
@@ -680,7 +691,7 @@ node --check index.js                 # 语法
 node tools/test-remote-access.mjs     # Host 功能测试（起一个假上游，不需要 DSH）
 node tools/test-client.mjs            # 客户端冒烟测试（极简 React / 宿主桩子真跑一遍设置页，不需要浏览器）
 node tools/check-config-schema.mjs    # 用安装包里的真 Schemastery 校验 Config（找不到安装包则 SKIP）
-node tools/check-dsh-compat.mjs       # 用 DSH 0.2.1 自己的 evaluatePluginCompatibility + 市场索引校验器验 engines.dsh
+DSH_HARNESS='<DSH 安装目录>' node tools/check-dsh-compat.mjs   # 用 DSH 0.3 自己的 evaluatePluginCompatibility + 市场索引校验器验 engines.dsh 与 0.3 适配；app.asar 布局用 Electron 运行（见脚本头注释）
 node tools/e2e-cache-local.mjs        # 手动：起一个「什么都不发缓存头」的假上游 + 本插件代理，用真浏览器/curl 验缓存与 304
 ```
 
@@ -776,6 +787,30 @@ client 不碰 `configForms` / `ctx.remote.settings`。
 | `LICENSE` | MIT |
 
 ## 更新日志
+
+### 1.7.0
+
+**适配 DSH 0.3.0-rc.5。** 只支持 DSH 0.3.x；仍用 0.2.x 的用户请留在 `1.6.2`。
+
+- **取票改走官方 `webserver/entry-url`**：0.3 移除了 `connection.authenticatedUrl`，不再能直接从
+  Connection 铸票。现在与官方远程连接插件同一条路：同步发出 `webserver/entry-url`，由 Token Provider
+  追加带进程 token 的入口 URL，取同源且带唯一非空 token 的那条。
+- **等待就绪再启动**：0.3 中插件可能先于 `webServer` 绑定端口激活。注入 `webServer`，等
+  `getOrigin()` 可用后再监听；若 Token Provider 尚未就绪则重试取票，取到后把已有网址补上 token 并刷新
+  状态文件，不再出现「激活太早 → 找不到端口 / 无票网址」。
+- **路由显式声明 `auth: 'required'`**：匹配 0.3 WebServer 默认要认证的契约。
+- **目录选择器按 0.3 自适应规则适配**：删掉 0.2 的「关掉 auto + 插入 browse 后端/客户端」补丁和运行期
+  重挂失败后端的兜底（0.3 下会重复注册）；改为在 `connection.trustedHosts` 写入不可解析的保留域名
+  `dsh-remote-access.invalid`，让官方自适应解析为应用内 browse。
+- **手机设置面板定位修正**：0.3 设置面板改为四个 grid 席位（标题 / nav / header / options），之前
+  「关闭按钮往上爬」会把 header 当内容区；现在标记真正的滚动内容区，手机设置页保持横向导航 + 内容滚动。
+- **客户端适配 0.3 的 DOM**：CSS Modules 类名已变为 `<hash>_<local>`，现有 `[class*="_local"]`
+  选择器仍匹配（实测 `GRgSLq_card` / `GRgSLq_row` / `AnXs9G_options` 等），无需改样式；React 19 下
+  设置页与输入区渲染正常、无控制台错误。
+- 测试：Host 侧 **194** 条（新增 4 条：等端口绑定再启动、Token Provider 晚到重试并刷新网址）、
+  兼容性 **23** 条（用 DSH 0.3.0-rc.5 真实校验器与 0.3 静态适配检查）、客户端 **32** 条、i18n **28** 条、
+  配置契约 **13** 条。
+- 本版**没有重发 APK**：安卓外壳代码未变，继续用现有资源。
 
 ### 1.6.2
 

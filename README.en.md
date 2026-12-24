@@ -18,8 +18,9 @@ phone or another computer can drive the same agent.
   composer bar on top of that baseline.
 - **Phone-only appearance** — theme and font size are stored in this plugin's config and
   projected onto remote pages only; the desktop settings document is never written.
-- **DSH 0.2.1+** — `engines.dsh = ^0.2.1-rc.1`; the upstream origin is read from
-  `webServer.getOrigin()`, so the system-assigned port and native HTTPS are followed.
+- **DSH 0.3.0-rc.5+** — `engines.dsh = ^0.3.0-rc.5`; the process token is read through
+  `webserver/entry-url` (waiting for `webServer` to bind and the Token Provider to become ready);
+  the upstream origin comes from `webServer.getOrigin()`, following the system-assigned port and native HTTPS.
 - **Edit in the settings page** — saving hot-reloads the listener in place; no DSH restart.
 - **One config source** — only this user's `$DSH_HOME/remote-access-config.json`. The plugin
   **never reads or writes** the shared profile's `cordis.patch.yml`; the settings page uses
@@ -31,9 +32,9 @@ phone or another computer can drive the same agent.
 
 Three ways; pick one. **Restart DSH once afterwards.**
 
-> **Version requirement**: this release targets **DSH 0.2.1+**
-> (`engines.dsh = ^0.2.1-rc.1`, covering `0.2.1-rc.1`, `0.2.1-rc.2` and later 0.2.x).
-> For DSH 0.2.0 and older, use `1.3.8`.
+> **Version requirement**: this release targets **DSH 0.3.0-rc.5+**
+> (`engines.dsh = ^0.3.0-rc.5`, covering `0.3.0-rc.5`, `0.3.0` and later 0.3.x).
+> For DSH 0.2.x, use `1.6.2`.
 
 > **Where to get it**: [GitHub Releases](https://github.com/Mzy123l/dsh-plugin-remote-access/releases)
 > (per-version notes and APKs) · [npm](https://www.npmjs.com/package/dsh-plugin-remote-access)
@@ -222,16 +223,31 @@ remote pages too, and saving applies immediately.
 
 ## Choosing a workspace directory on the phone
 
-The plugin's bundle patch pins DSH's directory picker to the **in-app browser** backend
-(`dsh-host-directory-picker-browse`) instead of the OS dialog, because a native chooser opens
-on the **host's** screen and a phone would wait forever.
+Since DSH 0.3 the directory picker is an **adaptive composition**: `directory-picker-auto` samples
+Host facts at boot and mounts exactly one backend (`native` or `browse`), while the web-app bundle
+always registers both browser surfaces. A third-party bundle patch must no longer disable auto or
+insert its own `-browse` backend/client rows — doing so registers the `directoryPicker` service twice
+and fails on 0.3.
 
-Since DSH 0.2.2 that pin needs one more step, which this plugin performs automatically: the
-auto chooser mounts its `native` backend early during boot, that backend registers the
-`directoryPicker` service name, the `browse` backend then fails with
-`service "directoryPicker" has been registered at <NativeDirectoryPicker>` and never retries.
-The plugin notices the failed entry once boot settles and re-mounts `browse`, after which
-`directoryPickerController` activates and the phone can list directories.
+In DSH's rule, a non-loopback authority in `connection.trustedHosts` means the deployment serves
+remote browsers, so it resolves to the **in-app browser** backend. Otherwise a loopback Windows/macOS
+desktop boot picks **native**, which opens the OS dialog on the **host's** screen while the phone waits
+forever.
+
+This plugin's bundle patch therefore only adds the reserved, unresolvable hostname
+`dsh-remote-access.invalid` to `connection.trustedHosts`, so the official adaptive rule selects the
+in-app dialog. The phone gets that dialog when adding a workspace; so does the desktop.
+
+- **Security**: the plugin still listens only on addresses inside the configured CIDR ranges, and DSH's
+  own webServer stays loopback-only. The reserved hostname is not resolvable and opens no new direct
+  entry; it only lets the official rule choose `browse`.
+- **Authorised remote clients can list and create directories** through that dialog. They could already
+  run commands through DSH, so this grants no new privilege level. Disable this plugin if remote clients
+  must not see the filesystem.
+- **When you also use `dsh --trusted-host`**: third-party bundle patches are validated as plain YAML, so
+  the web-app's `!!js` expression cannot be used here; the static `trustedHosts` list replaces the CLI
+  default. To keep both, override the `id: connection` row in the profile's `cordis.patch.yml` with your
+  trusted hosts plus `dsh-remote-access.invalid` (the profile layer is applied after this bundle patch).
 
 ### Why you only see "Home" at first
 
@@ -341,7 +357,7 @@ node tools/test-remote-access.mjs   # host half, fake upstream
 node tools/test-client.mjs          # client half, minimal React host stub
 node tools/test-i18n.mjs            # locale dictionaries and language normalisation
 node tools/check-config-schema.mjs  # config schema against the real Schemastery
-node tools/check-dsh-compat.mjs     # engines.dsh against DSH's own compat evaluator
+DSH_HARNESS='<DSH install dir>' node tools/check-dsh-compat.mjs   # engines.dsh + 0.3 checks through DSH's own evaluator; run with Electron for app.asar (see script header)
 ```
 
 The host runs Electron's bundled Node 24, whose stream error paths differ from Node 22;

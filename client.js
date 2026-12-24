@@ -1042,7 +1042,7 @@ window.__ModuleLoader__.load({
      * 表现成「这个功能根本不存在」。所以设置页底部把「本页客户端版本」与
      * 「电脑那边的通知接口在不在」一起写出来 —— 这两句话能省掉一整轮排查。
      */
-    const CLIENT_VERSION = '1.6.2';
+    const CLIENT_VERSION = '1.7.0';
 
     // 表单字段（配置只存在本用户 JSON 里；Host 用 DEFAULTS 做同样的归一化）
     //
@@ -1316,8 +1316,8 @@ window.__ModuleLoader__.load({
     //      不是窗口宽度 —— 本机窗口拖窄了也不该变成手机布局。
     //   2. 不碰别人的渲染树：只给自己加的 <style> 与 data-ra-* 标记负责；
     //      唯一挂在框架树之外的东西是抽屉遮罩（body 下、有固定 id），不参与任何组件渲染。
-    //   3. 不认 DSH 的 CSS-module 哈希名（BynINW_xxx 这种前缀会随版本变）：优先用 data-slot
-    //      （槽位是稳定契约）定位，再用 [class*="_xxx"] 这种「只认后缀」的写法兜住可变哈希。
+    //   3. 不认 DSH 的 CSS-module 哈希名（0.3 起是 <hash>_<local>，之前是 _<local>_<hash>）：
+    //      优先用 data-slot（槽位是稳定契约）定位，再用 [class*="_xxx"] 这种只认 local 名字的写法兜住可变哈希。
     //   4. 没有 DOM 的环境（tools/test-client.mjs 的桩子）必须安静地什么都不做。
     const LAYOUT_PHONE_WIDTH = 720;
     const LAYOUT_STYLE_ID = 'dsh-remote-access/layout.css';
@@ -1608,7 +1608,9 @@ html[data-ra-layout="phone"] [data-slot="conversation.composer.bar"] [data-compo
 
       /**
        * 设置面板的分区标记。这里刻意用「结构」而不是类名：
-       * 面板 = 同时含 <nav> 与内容区的那一层，内容区 = 从「关闭」按钮往上、父节点里能看见那个 nav 的一层。
+       * DSH 0.3 的面板是四个 grid 席位（标题 / nav / 关闭按钮所在的 header / 滚动内容区），
+       * 面板 = 同时含直接子级 <nav> 的那一层；内容区 = 面板里承载当前 section 的另一个直接子级。
+       * 不能再把「关闭按钮往上爬到面板时的那一层」当内容区 —— 那是 header。
        */
       function tagSettings() {
         // 先清掉上一次的标记。**这一步是必须的**：设置页关掉后标记会残留，而残留的标记会把
@@ -1625,28 +1627,31 @@ html[data-ra-layout="phone"] [data-slot="conversation.composer.bar"] [data-compo
         // 只允许在设置覆盖层内部往上找。**绝不能爬出去**：frame 的直接子元素里就有左侧栏，
         // 而它本身是个 <nav> —— 一旦爬到 frame，就会把「左侧栏」认成设置页导航、把 overlay 层认成内容区，
         // 于是整页被设置样式接管（左侧栏消失、正文空白）。
-        // 只允许「在设置面板内部」往上找。**绝不能爬到应用主框架那一层**：frame 的直接子元素里就有左侧栏，
-        // 而它本身是个 <nav> —— 一旦命中，就会把「左侧栏」认成设置页导航、把 overlay 层认成内容区，
-        // 于是整页被设置样式接管（真机现象：左侧栏消失、正文空白）。
-        //
-        // 注意：不能用「必须位于 [data-slot="shell.overlay"] 内」来收窄 —— 实测设置面板并不在那个槽位里
-        // （它在自己的 wCInkW_panel 里），那样写会让这个函数**永远提前返回**，手机上设置页就一直是电脑版式。
         const frame = document.querySelector('[data-ra-frame]');
-        let content = closeBtn;
-        while (content && content.parentElement) {
-          const parent = content.parentElement;
+        let panel = null;
+        let node = closeBtn;
+        while (node && node.parentElement) {
+          const parent = node.parentElement;
           if (frame && parent === frame) return;
           if (parent === document.body || parent === document.documentElement) return;
           const nav = [...parent.children].find((child) => child.tagName === 'NAV');
-          if (nav) {
-            parent.setAttribute('data-ra-settings-panel', '');
-            content.setAttribute('data-ra-settings-content', '');
-            nav.setAttribute('data-ra-settings-nav', '');
-            return;
-            return;
-          }
-          content = parent;
+          if (nav) { panel = parent; break; }
+          node = parent;
         }
+        if (!panel) return;
+        const nav = [...panel.children].find((child) => child.tagName === 'NAV');
+        if (!nav) return;
+        const header = [...panel.children].find((child) => child !== nav && child.contains(closeBtn));
+        const sectionSeat = (child) =>
+          child !== nav && child !== header && typeof child.querySelector === 'function' &&
+          child.querySelector('[data-slot-factory="settings.section.view"], [data-slot="settings.section.view"]') !== null;
+        const content = [...panel.children].find(sectionSeat) ??
+          [...panel.children].find((child) => child !== nav && child !== header && /\b[^\s]*_options\b/.test(child.className ?? '')) ??
+          [...panel.children].reverse().find((child) => child !== nav && child !== header);
+        if (!content) return;
+        panel.setAttribute('data-ra-settings-panel', '');
+        content.setAttribute('data-ra-settings-content', '');
+        nav.setAttribute('data-ra-settings-nav', '');
       }
 
       /**

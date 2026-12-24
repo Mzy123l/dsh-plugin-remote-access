@@ -96,11 +96,22 @@ const upPort = upstream.address().port;
 
 const statusFile = path.join(os.tmpdir(), `ra-test-${Date.now()}.txt`);
 const logs = [];
+// DSH 0.3：Token Provider 监听 webserver/entry-url，往 entries 里追加带进程 token 的入口 URL。
+// 假上下文按同一协议回答；插件只能从「同源 + 唯一非空 token」的入口取票。
+const defaultWebServer = {
+  register: () => () => {},
+  getOrigin: () => `http://127.0.0.1:${upPort}`,
+};
 const makeCtx = (extra = {}) => {
-  const { webServer, ...rest } = extra;
+  const { webServer = defaultWebServer, ...rest } = extra;
   return {
     logger: { info: (m) => logs.push(m), warn: (m) => logs.push('WARN ' + m), error: (m) => logs.push('ERR ' + m) },
-    connection: { authenticatedUrl: (base) => `${base.replace(/\/+$/, '')}/?token=TESTTOKEN` },
+    connection: {},
+    emit(thisArg, event, base, entries) {
+      if (event === 'webserver/entry-url') {
+        entries.push({ label: 'dsh web', url: `${String(base).replace(/\/+$/, '')}/?token=TESTTOKEN`, open: true });
+      }
+    },
     // 真 Cordis 的 ctx.effect 会立刻跑一遍回调并接管它返回的清理函数；桩子也要跑，
     // 否则「在 effect 里注册资源」的代码（窗口可见性路由）在测试里等于没挂上。
     effect: (fn) => {
@@ -214,12 +225,103 @@ check('网段外对端被 403 拒绝', code2 === 403, `HTTP ${code2}`);
 
 // ---- 场景 4：拿不到令牌时仍能工作（退化但不崩）----
 const dispose3 = apply(
-  { logger: logs.push.bind(logs), connection: {}, effect: () => {} },
+  {
+    logger: { info: (m) => logs.push(m), warn: (m) => logs.push('WARN ' + m), error: (m) => logs.push('ERR ' + m) },
+    connection: {},
+    effect: () => {},
+  },
   { allowCidrs: ['127.0.0.0/8'], listen: ['127.0.0.1'], port: 0, upstream: `http://127.0.0.1:${upPort}`, urlFile: statusFile },
 );
 await new Promise((r) => setTimeout(r, 400));
 const s3 = readUrl(statusFile);
-check('无 authenticatedUrl 时也写出状态与地址', s3.url.startsWith('http://127.0.0.1:'), s3.url);
+check('没有 emit（取不到 entry-url）时也写出状态与地址，不崩', s3.url.startsWith('http://127.0.0.1:') && !s3.url.includes('token='), s3.url);
+check('退化原因写进日志（不静默）', logs.some((line) => line.includes('webserver/entry-url')), String(logs.length));
+
+// ---- 场景 4b：从 webserver/entry-url 的带票入口取 token（DSH 0.3 的取票方式）----
+fs.writeFileSync(statusFile, '');
+const eventLogs = [];
+const disposeEventTicket = apply(
+  {
+    logger: { info: (m) => eventLogs.push(m), warn: (m) => eventLogs.push('WARN ' + m), error: () => {} },
+    effect: () => {},
+    emit(thisArg, event, base, entries) {
+      if (event !== 'webserver/entry-url') return;
+      const origin = String(base).replace(/\/+$/, '');
+      entries.push({ label: 'other host', url: 'http://127.0.0.1:1/?token=WRONG-HOST', open: false });
+      entries.push({ label: 'no token', url: `${origin}/`, open: false });
+      entries.push({ label: 'dsh web', url: `${origin}/?token=EVENT-TOKEN`, open: true });
+    },
+  },
+  { allowCidrs: ['127.0.0.0/8'], listen: ['127.0.0.1'], port: 0, upstream: `http://127.0.0.1:${upPort}`, urlFile: statusFile },
+);
+await new Promise((r) => setTimeout(r, 400));
+const s4b = readUrl(statusFile);
+check('0.3：从 webserver/entry-url 取同源入口的 token（忽略别的来源与无票入口）', s4b.url.includes('token=EVENT-TOKEN'), s4b.url);
+disposeEventTicket();
+
+// ---- 场景 4c：webServer 端口还没绑定插件就激活 → 等绑定后再启动 ----
+fs.writeFileSync(statusFile, '');
+let wsOriginReady = false;
+const lateWs = {
+  register: () => () => {},
+  getOrigin: () => {
+    if (!wsOriginReady) throw new Error('webserver: origin read before the listener bound a port');
+    return 'http://127.0.0.1:59999';
+  },
+};
+const disposeLateWs = apply(makeCtx({ webServer: lateWs }), {
+  allowCidrs: ['127.0.0.0/8'],
+  listen: ['127.0.0.1'],
+  port: 0,
+  upstream: 'auto',
+  urlFile: statusFile,
+});
+await sleep(200);
+check('0.3：webServer 尚未绑定端口时不抢跑启动', readUrl(statusFile).url === '', JSON.stringify(readUrl(statusFile).url));
+wsOriginReady = true;
+await sleep(350);
+const lateWsUrl = readUrl(statusFile).url;
+check(
+  '0.3：webServer 绑定端口后自动开始监听并生成带票网址',
+  lateWsUrl.startsWith('http://127.0.0.1:') && lateWsUrl.includes('token=TESTTOKEN'),
+  lateWsUrl,
+);
+disposeLateWs();
+
+// ---- 场景 4d：Token Provider 晚于插件就绪 → 重试取票并刷新已有网址 ----
+fs.writeFileSync(statusFile, '');
+let tokenReady = false;
+let emitCalls = 0;
+const lateTokenCtx = makeCtx();
+lateTokenCtx.emit = function (thisArg, event, base, entries) {
+  if (event !== 'webserver/entry-url') return;
+  emitCalls += 1;
+  if (!tokenReady) return;
+  entries.push({ label: 'dsh web', url: `${String(base).replace(/\/+$/, '')}/?token=LATE-TOKEN`, open: true });
+};
+const disposeLateToken = apply(lateTokenCtx, {
+  allowCidrs: ['127.0.0.0/8'],
+  listen: ['127.0.0.1'],
+  port: 0,
+  upstream: `http://127.0.0.1:${upPort}`,
+  urlFile: statusFile,
+});
+await sleep(350);
+const beforeToken = readUrl(statusFile);
+check(
+  '0.3：Token Provider 还没就绪时先降级启动（无票网址）',
+  beforeToken.url.startsWith('http://127.0.0.1:') && !beforeToken.url.includes('token='),
+  beforeToken.url,
+);
+tokenReady = true;
+await sleep(1000);
+const afterToken = readUrl(statusFile);
+check(
+  '0.3：Token Provider 就绪后重试取到 token 并刷新状态文件里的网址',
+  afterToken.url.includes('token=LATE-TOKEN') && emitCalls >= 2,
+  `${afterToken.url} emits=${emitCalls}`,
+);
+disposeLateToken();
 
 // ---- 场景 5：解锁密码（网段内输一次即进；输错一次写进本用户配置的「排除的网段」）----
 const statusFile2 = path.join(os.tmpdir(), `ra-unlock-${Date.now()}.txt`);

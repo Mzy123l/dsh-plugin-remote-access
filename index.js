@@ -2022,35 +2022,39 @@ function isNavigation(req) {
 
 // ---------------------------------------------------------------- 带票网址
 
-function connectionOf(ctx) {
+/**
+ * 取本进程当前的启动 token（带票网址与「解锁后补票」都要用；拿不到返回 null）。
+ *
+ * DSH 0.3 移除了 connection.authenticatedUrl，也不再有公开的铸票方法；
+ * 官方插件改为同步发出 webserver/entry-url 事件，由 Token Provider 往 entries 里
+ * 追加带 token 的入口 URL（远程连接插件的 loginUrl() 也走这条）。
+ * 这里用同一口径收集入口，只取与 base 同源、带唯一非空 token 的那条。
+ */
+function mintTicket(ctx, up, note, { quiet = false } = {}) {
+  const base = `${up.protocol ?? 'http:'}//${up.host}:${up.port}/`;
+  const warn = (msg) => { if (!quiet) note('warn', msg); };
   try {
-    const direct = ctx?.connection;
-    if (direct) return direct;
-  } catch { /* 需要 inject 才能做属性访问 */ }
-  try {
-    return typeof ctx?.get === 'function' ? ctx.get('connection') : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** 从 connection 服务铸一张票，返回 token 本身（补票要用；拿不到就返回 null） */
-function mintTicket(ctx, up, note) {
-  const conn = connectionOf(ctx);
-  const fn = conn?.authenticatedUrl;
-  if (typeof fn !== 'function') {
-    note('warn', '拿不到 connection.authenticatedUrl（铸不出带票网址，也没法给解锁后的请求补票）');
-    return null;
-  }
-  try {
-    const tokenized = fn.call(conn, `${up.protocol ?? 'http:'}//${up.host}:${up.port}`);
-    if (typeof tokenized === 'string') {
-      const m = /[?&]token=([^&\s]+)/.exec(tokenized);
-      if (m) return decodeURIComponent(m[1]);
-      note('warn', 'authenticatedUrl 未带 token 参数');
+    const root = ctx?.[Symbol.for('cordis.root')] ?? ctx;
+    const emit = typeof root?.emit === 'function' ? root.emit : ctx?.emit;
+    if (typeof emit !== 'function') {
+      warn('当前上下文没有 emit（取不到 webserver/entry-url 的带票入口；铸不出带票网址，也没法给解锁后的请求补票）');
+      return null;
     }
+    const webServer = typeof ctx?.get === 'function' ? ctx.get('webServer') : undefined;
+    const entries = [];
+    emit.call(root, webServer, 'webserver/entry-url', base, entries);
+    const target = new URL(base);
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      let url;
+      try { url = new URL(entry?.url); } catch { continue; }
+      const tokens = url.searchParams.getAll('token');
+      if (url.origin === target.origin && url.pathname === target.pathname && tokens.length === 1 && tokens[0]) {
+        return tokens[0];
+      }
+    }
+    warn('webserver/entry-url 暂未给出带 token 的入口 URL（Token Provider 可能还没就绪）—— 先降级启动，稍后自动重试取票');
   } catch (err) {
-    note('warn', `authenticatedUrl 调用失败: ${err?.message}`);
+    warn(`读取 webserver/entry-url 失败: ${err?.message}`);
   }
   return null;
 }
@@ -2220,8 +2224,11 @@ async function verifyUpstream(up, note, attempts = 8, intervalMs = 2000) {
 
 // ---------------------------------------------------------------- 入口
 
-/** Connection 服务（authenticatedUrl 来自它）；不声明 inject 会抛 without inject */
-export const inject = ['connection'];
+/**
+ * 连接服务必须在场：保持与之前一致的激活时机（0.3 起取票改走 webserver/entry-url，
+ * 不再读取 connection.authenticatedUrl）。
+ */
+export const inject = ['connection', 'webServer'];
 
 export function apply(ctx) {
   // ---------------------------------------------------------------- 唯一配置源：本用户 JSON
@@ -2666,6 +2673,7 @@ export function apply(ctx) {
       ctx.effect(() => webServer.register({
         kind: 'exact',
         path: PRESENCE_PATH,
+        auth: 'required',
         handler: (req, res) => {
           // 与代理同一条纪律：这里的同步异常一样会变成 uncaughtException 带走宿主
           try {
@@ -2678,61 +2686,11 @@ export function apply(ctx) {
       }), 'remote-access: 窗口可见性回报');
       note('debug', `已注册 ${PRESENCE_PATH}：本机页面用它回报窗口可见性`);
 
-      // ---------------------------------------------------------------- 目录选择器：重挂失败的后端
-      //
-      // 现象（手机端点「添加工作区」）：弹窗能出来，但列表区写着
-      //   typert gateway: directoryPicker/list: active Service "directoryPickerController" is unavailable
-      //
-      // 根因（已用真机 + Host 运行时状态核实）：
-      //   · 本插件的 bundle patch 把 `directory-picker-auto` 关掉，改挂 browse 后端 + 它的浏览器表面
-      //     —— 手机上没法点宿主屏幕的系统对话框，这个方向本身是对的；
-      //   · 但 auto 在**停用之前**（启动早期）已经把自己那份 native 后端挂上了，native 与 browse
-      //     都继承同一个 seam 基类、构造函数里写死服务名 `directoryPicker`；
-      //   · 于是 browse 后端注册时撞名失败：
-      //       service "directoryPicker" has been registered at <NativeDirectoryPicker>
-      //     该条目停在 FAILED，**而且不会自己重试**；
-      //   · native 随后随 auto 一起退场，`directoryPicker` 就此**谁都没有**：
-      //     directoryPickerController 也就不激活，客户端调 directoryPicker/list 自然报「不可用」。
-      //
-      // 修法：等这一阵过去之后，检查 browse 后端是不是卡在失败态；是的话把它摘掉重挂一次。
-      // 只在「真的没有 directoryPicker」时才动手 —— 本机用系统对话框（native）的机器上什么都不做。
-      ctx.effect(() => {
-        let disposed = false;
-        const timer = setTimeout(() => {
-          if (disposed) return;
-          try {
-            const loader = ctx.get?.('loader');
-            if (!loader) return;
-            if (ctx.get?.('directoryPicker')) return; // 已经能用，不动
-            const entry = loader.resolve?.('directory-picker-browse');
-            const failed = entry?.fiber?.state === 3 || entry?.fiber?._error != null;
-            if (!failed) return;
-            try { loader.remove('directory-picker-browse'); } catch { /* 可能已经不在 */ }
-            void loader.create({ name: '@deepseek-ai/dsh-host-directory-picker-browse' })
-              .then((id) => {
-                if (disposed) {
-                  try { loader.remove(id); } catch { /* 忽略 */ }
-                  return;
-                }
-                note('info', '已重挂目录选择器的 browse 后端（手机端「选择工作区目录」之前不可用）');
-              })
-              .catch((err) => {
-                note('warn', `重挂 browse 后端失败，手机端「选择工作区目录」仍不可用: ${err?.message}`);
-              });
-          } catch (err) {
-            note('warn', `检查目录选择器后端时抛出异常（已兜住）: ${err?.message}`);
-          }
-        }, 2500);
-        return () => {
-          disposed = true;
-          try { clearTimeout(timer); } catch { /* 忽略 */ }
-        };
-      }, 'remote-access: 目录选择器 browse 后端重挂');
-
       // 本机页面的设置表单走这条：只读写本用户 JSON，不碰 DSH 的 settings / profile
       ctx.effect(() => webServer.register({
         kind: 'exact',
         path: CONFIG_PATH,
+        auth: 'required',
         handler: (req, res) => {
           try {
             handleConfig(req, res);
@@ -2832,6 +2790,8 @@ export function apply(ctx) {
   let listenSeq = 0;
   let currentUp = null;
   let currentAddrs = [];
+  let bootTimer = null;
+  let ticketTimer = null;
 
   function stopServers() {
     listenSeq += 1;
@@ -2937,8 +2897,73 @@ export function apply(ctx) {
     }
   }
 
+  /**
+   * DSH 0.3 的插件激活时机可能早于监听绑定完成：webServer 服务对象已经存在，
+   * 但 getOrigin() 在 listen 回调之前会抛错，get('webServer') 也可能短暂拿不到。
+   * 启动前等到它真正绑定端口；测试桩没有 getOrigin / 整个没有 webServer 时直接放行。
+   */
+  function webServerBound() {
+    if (typeof ctx?.get !== 'function') return true;
+    const ws = ctx.get('webServer');
+    if (!ws) return false;
+    if (typeof ws.getOrigin !== 'function') return true;
+    try {
+      const origin = ws.getOrigin();
+      return typeof origin === 'string' && origin.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Token Provider 在 webServer 就绪之后才注册 webserver/entry-url 监听；
+   * 若第一次取票太早，隔一会儿重试，取到后把已有网址补上 token 并刷新状态文件。
+   */
+  function scheduleTicketRetry(up) {
+    if (closed || ticketTimer) return;
+    let attempts = 0;
+    const attempt = () => {
+      ticketTimer = null;
+      if (closed || ticket) return;
+      attempts += 1;
+      const got = mintTicket(ctx, up, note, { quiet: true });
+      if (got) {
+        ticket = got;
+        urls = urls.map((value) => {
+          try {
+            const next = new URL(value);
+            next.searchParams.set('token', got);
+            return next.href;
+          } catch {
+            return value;
+          }
+        });
+        note('info', '已从 webserver/entry-url 取到本进程 token（带票网址与解锁补票就绪）');
+        flush();
+        return;
+      }
+      if (attempts < 40) ticketTimer = setTimeout(attempt, 250);
+      else note('warn', '等待 Token Provider 的带票入口超时：当前只能靠已有 DSH cookie 访问，解锁后的自动补票不可用');
+    };
+    ticketTimer = setTimeout(attempt, 250);
+  }
+
+  function boot(attempt = 0) {
+    if (closed) return;
+    if (!webServerBound()) {
+      if (attempt < 100) {
+        bootTimer = setTimeout(() => boot(attempt + 1), 50);
+        return;
+      }
+      note('warn', '等待 webServer 绑定端口超时，仍尝试启动');
+    }
+    bootTimer = null;
+    start();
+  }
+
   function start() {
     stopServers();
+    if (ticketTimer) { clearTimeout(ticketTimer); ticketTimer = null; }
     if (!cfg.enabled) {
       note('info', 'enabled=false，不启动');
       return;
@@ -2953,6 +2978,7 @@ export function apply(ctx) {
     void verifyUpstream(up, note);
 
     ticket = mintTicket(ctx, up, note);
+    if (!ticket) scheduleTicketRetry(up);
     cookieValue = loadSecret(cfg);
     refreshBans(true);
     if (cfg.accessCode) {
@@ -2975,6 +3001,8 @@ export function apply(ctx) {
   function dispose() {
     if (closed) return;
     closed = true;
+    if (bootTimer) { clearTimeout(bootTimer); bootTimer = null; }
+    if (ticketTimer) { clearTimeout(ticketTimer); ticketTimer = null; }
     stopServers();
     note('info', '已停止监听');
   }
@@ -3004,7 +3032,7 @@ export function apply(ctx) {
 
   // ---------------------------------------------------------------- 首次启动 + 收尾
 
-  start();
+  boot();
 
   try {
     if (typeof ctx?.effect === 'function') ctx.effect(() => dispose);
