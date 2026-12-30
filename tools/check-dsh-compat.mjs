@@ -1,4 +1,4 @@
-// check-dsh-compat.mjs —— 用本机 DSH 0.3 自己的校验器检查插件的版本声明与 0.3 适配。
+// check-dsh-compat.mjs —— 用本机 DSH 0.4 自己的校验器检查插件的版本声明与 0.4 适配。
 //
 // 为什么要有它：dshmarket 展示「此插件支持的 DSH 版本」靠 package.json 的
 // `engines.dsh`；DSH 安装/启动时用的是同一套 semver 判定（含 prerelease）。
@@ -54,18 +54,15 @@ check(
   JSON.stringify(appBoot.evaluatePluginCompatibility(manifest) ?? null),
 );
 check(
-  'engines.dsh 覆盖将来的 0.3 稳定版',
-  typeof range === 'string' && semver.satisfies('0.3.0', range, { includePrerelease: true }),
+  'engines.dsh 覆盖将来的 0.4 稳定版',
+  typeof range === 'string' && semver.satisfies('0.4.0', range, { includePrerelease: true }),
   String(range),
 );
 check(
-  'engines.dsh 明确排除 0.2.9（这一版只适配 0.3.0-rc.5+）',
-  typeof range === 'string' && !semver.satisfies('0.2.9', range, { includePrerelease: true }),
-  String(range),
-);
-check(
-  'engines.dsh 明确排除 0.4.0（不冒领未验证的 0.4）',
-  typeof range === 'string' && !semver.satisfies('0.4.0', range, { includePrerelease: true }),
+  'engines.dsh 明确排除 0.3.0-rc.5 与 0.3.0（这一版只适配 0.4.0-rc.2+）',
+  typeof range === 'string' &&
+    !semver.satisfies('0.3.0-rc.5', range, { includePrerelease: true }) &&
+    !semver.satisfies('0.3.0', range, { includePrerelease: true }),
   String(range),
 );
 
@@ -131,7 +128,7 @@ check(
   `${String(pluginRow?.[1] ?? '?')} vs 官方 ${officialIds.has(pluginRow?.[1] ?? '') ? '有重名' : '无重名'}`,
 );
 
-// ---- DSH 0.3 适配的静态回归检查 ----
+// ---- DSH 0.4 适配的静态回归检查 ----
 const patchActive = patchText.replace(/^#.*$/gm, '');
 const indexSource = fs.readFileSync(path.join(root, 'index.js'), 'utf8');
 const stripComments = (source) =>
@@ -157,6 +154,24 @@ check(
 check('不再调用 0.3 已移除的 connection.authenticatedUrl', !/authenticatedUrl/.test(indexCode));
 check('通过 webserver/entry-url 取当前进程的带票入口', /\['webserver\/entry-url'\]/.test(indexCode) || indexCode.includes("'webserver/entry-url'"));
 check('本插件注册的 WebServer 路由显式声明 auth: \'required\'', (indexCode.match(/auth:\s*'required'/g) ?? []).length >= 2);
+
+// 0.4 的官方 patch 里仍然有本插件覆盖的两行（connection 的 trustedHosts、workspace-files 的分页参数）；
+// 官方改名/删行时这里会先失败，而不是等到安装后才发现补丁静默不生效。
+const officialRows = new Map();
+for (const bundle of ['dsh-base', 'dsh-web-app']) {
+  const file = path.join(runtime, 'node_modules', '@deepseek-ai', bundle, 'cordis.patch.yml');
+  if (!fs.existsSync(file)) continue;
+  const text = fs.readFileSync(file, 'utf8');
+  for (const match of text.matchAll(/^\s*-\s+id:\s*([^\s#]+)\s*\n\s+name:\s*['"]?([^'"\s#]+)['"]?/gm)) {
+    officialRows.set(match[1], match[2]);
+  }
+}
+const patchedIds = [...patchActive.matchAll(/^\s*-\s+id:\s*([^\s#]+)\s*$/gm)].map((match) => match[1]);
+check(
+  'bundle patch 覆盖的官方行在 0.4 官方 patch 里仍然存在（connection / workspace-files）',
+  ['connection', 'workspace-files'].every((id) => patchedIds.includes(id) && officialRows.has(id)),
+  patchedIds.join(', '),
+);
 
 console.log(results.join('\n'));
 const failed = results.filter((line) => line.startsWith('FAIL')).length;

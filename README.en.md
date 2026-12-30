@@ -18,7 +18,7 @@ phone or another computer can drive the same agent.
   composer bar on top of that baseline.
 - **Phone-only appearance** — theme and font size are stored in this plugin's config and
   projected onto remote pages only; the desktop settings document is never written.
-- **DSH 0.3.0-rc.5+** — `engines.dsh = ^0.3.0-rc.5`; the process token is read through
+- **DSH 0.4.0-rc.2+** — `engines.dsh = ^0.4.0-rc.2`; the process token is read through
   `webserver/entry-url` (waiting for `webServer` to bind and the Token Provider to become ready);
   the upstream origin comes from `webServer.getOrigin()`, following the system-assigned port and native HTTPS.
 - **Edit in the settings page** — saving hot-reloads the listener in place; no DSH restart.
@@ -32,9 +32,9 @@ phone or another computer can drive the same agent.
 
 Three ways; pick one. **Restart DSH once afterwards.**
 
-> **Version requirement**: this release targets **DSH 0.3.0-rc.5+**
-> (`engines.dsh = ^0.3.0-rc.5`, covering `0.3.0-rc.5`, `0.3.0` and later 0.3.x).
-> For DSH 0.2.x, use `1.6.2`.
+> **Version requirement**: this release targets **DSH 0.4.0-rc.2+**
+> (`engines.dsh = ^0.4.0-rc.2`, covering `0.4.0-rc.2`, `0.4.0` and later 0.4.x).
+> For DSH 0.3.x and earlier, use `1.7.0`.
 
 > **Where to get it**: [GitHub Releases](https://github.com/Mzy123l/dsh-plugin-remote-access/releases)
 > (per-version notes and APKs) · [npm](https://www.npmjs.com/package/dsh-plugin-remote-access)
@@ -357,7 +357,7 @@ node tools/test-remote-access.mjs   # host half, fake upstream
 node tools/test-client.mjs          # client half, minimal React host stub
 node tools/test-i18n.mjs            # locale dictionaries and language normalisation
 node tools/check-config-schema.mjs  # config schema against the real Schemastery
-DSH_HARNESS='<DSH install dir>' node tools/check-dsh-compat.mjs   # engines.dsh + 0.3 checks through DSH's own evaluator; run with Electron for app.asar (see script header)
+DSH_HARNESS='<DSH install dir>' node tools/check-dsh-compat.mjs   # engines.dsh + 0.4 checks through DSH's own evaluator; run with Electron for app.asar (see script header)
 ```
 
 The host runs Electron's bundled Node 24, whose stream error paths differ from Node 22;

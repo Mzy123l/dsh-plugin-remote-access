@@ -14,7 +14,7 @@
 - **手机上的外观/字号只改手机**：「UI 设置」把外观与字号存进本插件配置，每次打开远程页面只投影到**本页 DOM**，
   不写电脑的设置文档。DSH 0.2.1 起官方设置会跨端写宿主，因此「工作步骤展示 / 显示代码工作视图 / 性能与用量」
   不再由本插件远程覆盖（它们跟随电脑设置），设置页里会如实写明。
-- **适配 DSH 0.3.0-rc.5+**：`engines.dsh = ^0.3.0-rc.5`；启动 token 通过
+- **适配 DSH 0.4.0-rc.2+**：`engines.dsh = ^0.4.0-rc.2`；启动 token 通过
   `webserver/entry-url` 取（等待 webServer 绑定与 Token Provider 就绪），上游地址自动读
   `webServer.getOrigin()`，跟随**系统分配端口**与原生 HTTPS；Host/Origin 改写在两种协议下都正确。
 - **在设置页里改**：保存即热重载（原地关掉旧监听、按新参数重开），不用重启 DSH。
@@ -28,8 +28,8 @@
 
 三种方式，选一种即可；**装完重启一次 DSH**。
 
-> **版本要求**：本版（1.7.0 起）只适配 **DSH 0.3.0-rc.5+**（`engines.dsh = ^0.3.0-rc.5`，
-> 覆盖 `0.3.0-rc.5`、`0.3.0` 与后续 0.3.x）。DSH 0.2.x 请用 `1.6.2`。
+> **版本要求**：本版（1.8.0 起）只适配 **DSH 0.4.0-rc.2+**（`engines.dsh = ^0.4.0-rc.2`，
+> 覆盖 `0.4.0-rc.2`、`0.4.0` 与后续 0.4.x）。DSH 0.3.x 及更早请用 `1.7.0`。
 > dshmarket 会按这个字段显示「支持/不兼容」，安装前也能看到。
 
 > **发布记录**：[GitHub Releases](https://github.com/Mzy123l/dsh-plugin-remote-access/releases)
@@ -353,7 +353,7 @@ Windows 用户共用一份 DSH 的常见做法 —— 那样 `cordis.patch.yml` 
 
 ## 手机上的「新建工作区」选目录
 
-DSH 0.3 起目录选择器改为**自适应组合**：`directory-picker-auto` 在启动时按 Host 事实采样，只挂载
+DSH 0.3 起（0.4 仍是同一套）目录选择器改为**自适应组合**：`directory-picker-auto` 在启动时按 Host 事实采样，只挂载
 `native` 或 `browse` 一个后端，两个浏览器表面由官方 web-app 常驻注册。第三方插件不能再通过
 bundle patch 关掉 auto 或自己插入 `-browse` 后端 / 客户端行 —— 那会在 0.3 上重复注册
 `directoryPicker` 服务而报错。
@@ -691,7 +691,7 @@ node --check index.js                 # 语法
 node tools/test-remote-access.mjs     # Host 功能测试（起一个假上游，不需要 DSH）
 node tools/test-client.mjs            # 客户端冒烟测试（极简 React / 宿主桩子真跑一遍设置页，不需要浏览器）
 node tools/check-config-schema.mjs    # 用安装包里的真 Schemastery 校验 Config（找不到安装包则 SKIP）
-DSH_HARNESS='<DSH 安装目录>' node tools/check-dsh-compat.mjs   # 用 DSH 0.3 自己的 evaluatePluginCompatibility + 市场索引校验器验 engines.dsh 与 0.3 适配；app.asar 布局用 Electron 运行（见脚本头注释）
+DSH_HARNESS='<DSH 安装目录>' node tools/check-dsh-compat.mjs   # 用 DSH 0.4 自己的 evaluatePluginCompatibility + 市场索引校验器验 engines.dsh 与 0.4 适配；app.asar 布局用 Electron 运行（见脚本头注释）
 node tools/e2e-cache-local.mjs        # 手动：起一个「什么都不发缓存头」的假上游 + 本插件代理，用真浏览器/curl 验缓存与 304
 ```
 
@@ -787,6 +787,26 @@ client 不碰 `configForms` / `ctx.remote.settings`。
 | `LICENSE` | MIT |
 
 ## 更新日志
+
+### 1.8.0
+
+**适配 DSH 0.4.0-rc.2。** 只支持 DSH 0.4.x；仍用 0.3.x 的用户请留在 `1.7.0`。
+
+- **版本声明**：`engines.dsh` 由 `^0.3.0-rc.5` 改为 `^0.4.0-rc.2`（覆盖 `0.4.0-rc.2`、`0.4.0` 与后续 0.4.x）。
+  1.7.0 在 0.4.0-rc.2 上会被以 `incompatible-version` 拒绝加载，插件页显示「异常」、远程访问不启动。
+- **逐项核对 0.4 升级指南与安装包源码**：`webserver/entry-url` 取票、`webServer.register` 的
+  `auth: 'required'`、`connection.trustedHosts` 驱动目录选择器自适应、官方 `connection` /
+  `workspace-files` 行及其分页配置字段、`agent/status` / `agent/error` / `user-questions/request` 事件载荷、
+  客户端布局与设置面板的 data 属性、CSS Modules 本地类名、`ctx.remote.$host.isLoopback` 与主题服务 API
+  在 0.4.0-rc.2 中均保持原样；**`index.js` 功能逻辑与 `cordis.patch.yml` 补丁内容无需改动**。
+- **0.4 的界面变化**：设置入口收进了侧栏底部的「账号菜单」。手机上的路径是：点左上角鲸鱼展开抽屉 →
+  账号菜单 → 设置 → 远程访问；插件自己的设置页位置与行为不变。
+- **兼容性检查脚本**：改为验证 0.4.0-rc.2 / 0.4.0 覆盖与 0.3.x 排除，新增一条「bundle patch 覆盖的官方行
+  （connection / workspace-files）在 0.4 官方 patch 里仍存在」的回归检查。
+- 测试：Host 侧 **194** 条、客户端 **32** 条、i18n **28** 条、配置契约 **13** 条、兼容性 **23** 条全部通过；
+  在隔离的 DSH 0.4.0-rc.2 Web 实例 + 真实 Edge 里实测了带票换 cookie、访问密码解锁与自动补票、
+  配置读写、WebSocket 101 透传、手机布局与设置页（详见 `docs/release-notes/v1.8.0.md`）。
+- 本版**没有重发 APK**：安卓外壳代码未变，继续用现有资源。
 
 ### 1.7.0
 
